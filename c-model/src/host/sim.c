@@ -141,56 +141,58 @@ bool stream_save_binary(const Stream *s, const char *path)
         ok = false;
     return ok;
 }
-static void publish(void *instance, uint64_t cycle)
+CoreInputs stream_inputs(const Stream *s,TileSignal memory,uint64_t cycle,uint32_t batch)
 {
-    Stream *s = instance;
-    bool valid = s->regs.input_index < s->regs.input_count && cycle >= s->regs.input_available_cycle;
-    TileSignal data = {0};
-    data.valid = valid;
-    if (valid)
-        data.tile = s->regs.input[s->regs.input_index];
-    TileSignal_drive(s->ports.out.input, data);
-    StreamStatus_drive(s->ports.out.status, (StreamStatus){valid, s->regs.output_enabled && s->regs.output_count < STREAM_CAPACITY && cycle >= s->regs.output_available_cycle});
+    bool valid=s->regs.input_index<s->regs.input_count && cycle>=s->regs.input_available_cycle;
+    Line128 tile={0};
+    if(valid) tile=s->regs.input[s->regs.input_index];
+    return (CoreInputs){.memory=memory,.input={.tile=tile,.valid=valid},
+        .stream={valid,s->regs.output_enabled && s->regs.output_count<STREAM_CAPACITY && cycle>=s->regs.output_available_cycle},.expected_batch=batch};
 }
-static bool check(void *instance, uint64_t cycle)
+StreamEval stream_eval(const Stream *s,CoreInputs in,CoreOutputs out)
 {
-    Stream *s = instance;
-    Control c = Control_read(s->ports.in.control);
-    StreamStatus status = StreamStatus_read(s->ports.out.status);
-    if ((c.input_pop && !status.input_valid) || (c.output_push && (!status.output_ready || !TileSignal_read(s->ports.in.response).valid)))
-    {
-        log_error(cycle, "Stream", "invalid stream handshake");
-        return false;
-    }
+    (void)s;
+    StreamEval e={.pop=out.input_fire,.push=out.output_fire,.output=out.output_data};
+    if((e.pop && !in.stream.input_valid) || (e.push && (!in.stream.output_ready || !in.memory.valid))) e.fault.code=FAULT_STREAM;
+    return e;
+}
+void stream_commit(Stream *s,const StreamEval *e)
+{
+    if(e->pop) s->regs.input_index++;
+    if(e->push) s->regs.output[s->regs.output_count++]=e->output;
+}
+void npu_init(Npu *n)
+{
+    memset(n,0,sizeof *n);
+    core_init(&n->core);
+    n->stream.regs.output_enabled=true;
+}
+bool npu_step(Npu *n)
+{
+    if(n->error || n->core.controller.done) return false;
+    n->cycle++;
+    CoreInputs in=stream_inputs(&n->stream,n->sram.regs.response,n->cycle,n->expected_batch);
+    CoreEval e; core_eval(&n->core,&in,&e);
+    SramEval me=sram_eval(&n->sram,e.out.memory,e.out.read_consume);
+    StreamEval se=stream_eval(&n->stream,in,e.out);
+    Fault fault=e.fault.code?e.fault:me.fault.code?me.fault:se.fault;
+    /* trace observes pre-edge state and the proposed updates, never mutates. */
+    trace_cycle(n,&in,&e,fault);
+    if(fault.code) { n->core.fault=fault; n->error=true; return false; }
+    core_commit(&n->core,&e);
+    sram_commit(&n->sram,&me);
+    stream_commit(&n->stream,&se);
     return true;
 }
-static void clock_stream(void *instance, uint64_t cycle)
+bool npu_run(Npu *n,uint64_t max_cycles)
 {
-    Stream *s = instance;
-    Control c = Control_read(s->ports.in.control);
-    if (logging_ports_enabled())
-    {
-        log_block_begin("Stream endpoint");
-        StreamStatus st = StreamStatus_read(s->ports.out.status);
-        printf("  input_valid=%u output_ready=%u input_pop=%u output_push=%u response_valid=%u\n", st.input_valid, st.output_ready, c.input_pop, c.output_push, TileSignal_read(s->ports.in.response).valid);
-        log_line("input_data", TileSignal_read(s->ports.out.input).tile);
-        log_line("output_data", TileSignal_read(s->ports.in.response).tile);
+    while(!n->core.controller.done && !n->error && n->cycle<max_cycles) (void)npu_step(n);
+    if(!n->error && !n->core.controller.done) {
+        log_error(n->cycle,"NPU","cycle limit: pc=0x%05X (missing input, back-pressure, loop or missing HALT)",n->core.controller.pc);
+        n->error=true;
     }
-    if (c.input_pop)
-    {
-        s->regs.input_index++;
-        log_flow(cycle, "Stream", "INPUT", "beat=%zu", s->regs.input_index - 1);
-    }
-    if (c.output_push)
-    {
-        s->regs.output[s->regs.output_count++] = TileSignal_read(s->ports.in.response).tile;
-        log_flow(cycle, "Stream", "OUTPUT", "beat=%zu", s->regs.output_count - 1);
-    }
+    return !n->error;
 }
-const BlockOps stream_ops = {.publish = publish, .check = check, .clock = clock_stream};
-
-/* ---- Optional random/interactive input ---- */
-
 #if NPU_TB
 int tb_supply(Stream *s,unsigned batch,unsigned features,bool interactive)
 {
@@ -234,8 +236,8 @@ void tb_print_tensor(const char *label,const Line128 *beats,size_t count,unsigne
 
 void npu_print_metrics(const Npu *n)
 {
-    double compute = n->mac.regs.compute_cycles ? 100.0 * (double)n->mac.regs.useful_macs / (16.0 * (double)n->mac.regs.compute_cycles) : 0;
-    double whole = n->cycle ? 100.0 * (double)n->mac.regs.useful_macs / (16.0 * (double)n->cycle) : 0;
+    double compute = n->core.mac.compute_cycles ? 100.0 * (double)n->core.mac.useful_macs / (16.0 * (double)n->core.mac.compute_cycles) : 0;
+    double whole = n->cycle ? 100.0 * (double)n->core.mac.useful_macs / (16.0 * (double)n->cycle) : 0;
     printf("METRICS cycles=%" PRIu64 " instructions=%" PRIu64 " compute_cycles=%" PRIu64 " useful_macs=%" PRIu64 " bus_stall_cycles=%" PRIu64 " sram_reads=%" PRIu64 " sram_writes=%" PRIu64 " compute_util=%.2f%% whole_util=%.2f%%\n",
-           n->cycle, n->controller.regs.instructions, n->mac.regs.compute_cycles, n->mac.regs.useful_macs, n->controller.regs.bus_stall_cycles, n->sram.regs.reads, n->sram.regs.writes, compute, whole);
+           n->cycle, n->core.controller.instructions, n->core.mac.compute_cycles, n->core.mac.useful_macs, n->core.controller.bus_stall_cycles, n->sram.regs.reads, n->sram.regs.writes, compute, whole);
 }

@@ -1,5 +1,5 @@
 /* Host runner: file I/O, terminal I/O and test generation never enter the controller. */
-#include "npu.h"
+#include "sim.h"
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -69,7 +69,7 @@ int main(int argc,char **argv)
     srand((unsigned)seed);
     for(uint64_t run=0;run<runs;run++) {
         if(run) {npu_init(&n);memcpy(n.sram.regs.memory,initial_image,sizeof initial_image);}
-        n.controller.expected_batch=(unsigned)batch;
+        n.expected_batch=(unsigned)batch;
         n.stream.regs.input_available_cycle=input_delay;
         n.stream.regs.output_available_cycle=output_delay;
         if(input) {
