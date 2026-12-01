@@ -1,37 +1,29 @@
 #ifndef NPU_H
 #define NPU_H
 #include "controller.h"
-#include "sram.h"
-#include "sim.h"
 #include "mac.h"
-#include "activation.h"
-#include "scale_clamp.h"
-#define NPU_BLOCK_CAPACITY (5u + ARRAY_SIZE * ARRAY_SIZE + 2u * ARRAY_SIZE)
-typedef struct
-{
-    BusContext bus_context;
-    Controller controller;
-    Sram sram;
-    Stream stream;
-    Mac mac;
-    Activation activation;
-    ScaleClamp scale;
-    struct
-    {
-        ControlBus control;
-        TileSignalBus memory, input;
-        StreamStatusBus stream_status;
-        AccLaneBus sums[ARRAY_SIZE], activated[ARRAY_SIZE];
-        ResultSignalBus result;
-    } wires;
-    Block blocks[NPU_BLOCK_CAPACITY];
-    size_t block_count;
-    uint64_t cycle;
-    bool error;
-} Npu;
-/* Initialize in its final address: ports point into this instance's wires. */
-void npu_init(Npu *);
-bool npu_step(Npu *);
-bool npu_run(Npu *, uint64_t max_cycles);
-void npu_print_metrics(const Npu *);
+#include "post.h"
+/* All persistent core state. No pointers, memory images or host objects. */
+typedef struct {
+    ControllerRegisters controller;
+    OperandRegisters operand;
+    MacRegisters mac;
+    PostRegisters post;
+    Fault fault;
+} Core;
+typedef struct {
+    ControllerEval controller;
+    OperandWires operand;
+    MacEval mac;
+    PostEval post;
+} CoreWires;
+typedef struct {
+    CoreWires wires;
+    CoreOutputs out;
+    Core next;
+    Fault fault;
+} CoreEval;
+void core_init(Core *);
+void core_eval(const Core *, const CoreInputs *, CoreEval *);
+void core_commit(Core *, const CoreEval *);
 #endif

@@ -25,9 +25,11 @@ endif
 ifneq ($(origin FUSE),undefined)
 $(error FUSE is encoded by LOAD_OPERAND/FORWARD instructions, not a C-model build switch)
 endif
-BUILD := build/tb$(TB)-b$(BATCH)-simple-$(LOG)-san$(SANITIZE)
+BUILD := build/tb$(TB)-b$(BATCH)-typed-$(LOG)-san$(SANITIZE)
 BIN := $(BUILD)/tiny_npu
-SOURCES := $(addprefix src/,bus.c controller.c sram.c mac.c activation.c scale_clamp.c npu.c sim.c main.c)
+CORE_SOURCES := $(addprefix src/core/,controller.c operand.c mac.c post.c npu.c)
+HOST_SOURCES := $(addprefix src/host/,sram.c sim.c trace.c main.c)
+SOURCES := $(CORE_SOURCES) $(HOST_SOURCES)
 OBJECTS := $(SOURCES:src/%.c=$(BUILD)/%.o)
 CPPFLAGS += -Iinclude -DNPU_TB=$(TB) -DNPU_BATCH=$(BATCH) -DNPU_LOG_FLOW=$(if $(filter flow both,$(LOG)),1,0) -DNPU_LOG_PORTS=$(if $(filter ports both,$(LOG)),1,0)
 CFLAGS ?= -O2 -g
@@ -36,7 +38,8 @@ ifeq ($(SANITIZE),1)
 CFLAGS += -O1 -fsanitize=address,undefined -fno-omit-frame-pointer -fno-pie
 LDFLAGS += -fsanitize=address,undefined -no-pie
 endif
-.PHONY: all run clean test
+.PHONY: all run clean test integration equivalence test-tb
+COMPILER ?= ../compiler
 all: $(BIN)
 $(BIN): $(OBJECTS)
 	$(CC) $(OBJECTS) $(LDFLAGS) -o $@
@@ -46,10 +49,20 @@ $(BUILD)/%.o: src/%.c
 run: $(BIN)
 	$(BIN) --sram "$(SRAM)" $(ARGS)
 test: $(BIN)
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/check_units.c $(filter-out src/main.c,$(SOURCES)) $(LDFLAGS) -o $(BUILD)/check_units
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/check_units.c $(filter-out src/host/main.c,$(SOURCES)) $(LDFLAGS) -o $(BUILD)/check_units
 	$(BUILD)/check_units
-	$(CC) $(CPPFLAGS) $(CFLAGS) tests/check_image.c $(filter-out src/main.c,$(SOURCES)) $(LDFLAGS) -o $(BUILD)/check_image
+	$(CC) $(CPPFLAGS) $(CFLAGS) tests/check_image.c $(filter-out src/host/main.c,$(SOURCES)) $(LDFLAGS) -o $(BUILD)/check_image
 	python3 tests/check_model.py --binary $(BIN) --loader-checker $(BUILD)/check_image
+# Full-flow comparison is optional; pass the untouched executable as BASELINE_BIN.
+integration: $(BIN)
+	python3 tests/check_model.py --binary $(BIN) --compiler "$(COMPILER)" $(if $(BASELINE_BIN),--baseline-binary "$(BASELINE_BIN)",)
+# Per-edge state/transaction comparison against the pre-refactor source tree.
+equivalence:
+	@test -n "$(BASELINE_DIR)" || (echo "Set BASELINE_DIR to the pre-refactor c-model directory"; exit 2)
+	python3 tests/check_equivalence.py --baseline-dir "$(BASELINE_DIR)" --compiler "$(COMPILER)"
+test-tb: $(BIN)
+	@test "$(TB)" = "1" || (echo "Use make test-tb TB=1"; exit 2)
+	python3 tests/check_tb.py --binary $(BIN) --compiler "$(COMPILER)"
 clean:
 	rm -rf build
 -include $(OBJECTS:.o=.d)

@@ -8,25 +8,9 @@ typedef struct
     uint64_t reads, writes;
 } SramRegisters;
 
-typedef struct
-{
-    struct
-    {
-        const ControlBus *control;
-        const TileSignalBus *input;
-        const ResultSignalBus *result;
-    } in;
-    struct
-    {
-        TileSignalBus *response;
-    } out;
-} SramPorts;
 
-typedef struct
-{
-    SramRegisters regs;
-    SramPorts ports;
-} Sram;
-
-extern const BlockOps sram_ops;
+typedef struct { SramRegisters regs; } Sram;
+typedef struct { MemReq request; TileSignal response; bool write; Fault fault; } SramEval;
+SramEval sram_eval(const Sram *,MemReq,bool consume);
+void sram_commit(Sram *,const SramEval *);
 #endif

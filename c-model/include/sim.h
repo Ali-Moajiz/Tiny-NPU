@@ -2,6 +2,7 @@
 #define SIM_H
 #include "types.h"
 #include "sram.h"
+#include "npu.h"
 /* Host-only services. Do not use this file as an HLS top/interface. */
 #ifndef NPU_TB
 #define NPU_TB 0
@@ -36,24 +37,27 @@ typedef struct {
     uint64_t input_available_cycle, output_available_cycle;
 } StreamRegisters;
 
+typedef struct { StreamRegisters regs; } Stream;
+typedef struct { bool pop,push; Line128 output; Fault fault; } StreamEval;
+CoreInputs stream_inputs(const Stream *,TileSignal,uint64_t,uint32_t);
+StreamEval stream_eval(const Stream *,CoreInputs,CoreOutputs);
+void stream_commit(Stream *,const StreamEval *);
 typedef struct {
-    struct {
-        const ControlBus *control;
-        const TileSignalBus *response;
-    } in;
-    struct {
-        TileSignalBus *input;
-        StreamStatusBus *status;
-    } out;
-} StreamPorts;
-
-typedef struct {
-    StreamRegisters regs;
-    StreamPorts ports;
-} Stream;
+    Core core;
+    Sram sram;
+    Stream stream;
+    uint64_t cycle;
+    uint32_t expected_batch;
+    bool error;
+} Npu;
+void npu_init(Npu *);
+bool npu_step(Npu *);
+bool npu_run(Npu *,uint64_t);
+void npu_print_metrics(const Npu *);
+void trace_cycle(const Npu *,const CoreInputs *,const CoreEval *,Fault);
+const char *activation_name(unsigned);
 bool stream_load_binary(Stream *, const char *path);
 bool stream_save_binary(const Stream *, const char *path);
-extern const BlockOps stream_ops;
 
 /* ---- SRAM initialization ---- */
 
